@@ -168,9 +168,11 @@ function git-bclean --description "Clean up local branches that have been merged
         printf "  Checking: %s " $branch
 
         # Check if all commits from the branch exist in upstream
+        # A failed rev-list (bad ref) must not read as "no unmerged commits".
         set -l is_merged false
-        set -l branch_commits (git rev-list $branch --not $upstream_branch ^-1 2>/dev/null)
-        if test -z "$branch_commits"
+        set -l branch_commits (git rev-list "refs/heads/$branch" --not $upstream_branch 2>/dev/null)
+        set -l rev_list_status $status
+        if test $rev_list_status -eq 0; and test -z "$branch_commits"
             set is_merged true
             printf "✓ (merged)\n"
         else
@@ -196,7 +198,15 @@ function git-bclean --description "Clean up local branches that have been merged
                     printf "    ✓ Successfully removed: %s\n" $branch
                     set removed_count (math $removed_count + 1)
                 else if git branch -D $branch >/dev/null 2>&1
-                    printf "    ✓ Force removed: %s (had unmerged changes)\n" $branch
+                    # branch -d checks against HEAD or the branch's own upstream, not
+                    # $upstream_branch, so it refuses a branch merged into origin/main
+                    # while the local main is behind. Only say "unmerged" when our own
+                    # check said so (i.e. --force).
+                    if test $is_merged = true
+                        printf "    ✓ Removed: %s (merged into %s)\n" $branch $upstream_branch
+                    else
+                        printf "    ✓ Force removed: %s (had unmerged changes)\n" $branch
+                    end
                     set removed_count (math $removed_count + 1)
                 else
                     printf "    Error: Failed to remove branch '%s'\n" $branch >&2

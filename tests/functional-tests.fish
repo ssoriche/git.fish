@@ -414,6 +414,102 @@ function test_git_wrm_merge_check --description "Test git-wrm only removes workt
     return $failed_tests
 end
 
+function test_git_bclean_merge_check --description "Test git-bclean merge detection and removal messages"
+    set -l test_functions_dir "$FISH_FUNCTIONS_DIR"
+    if test -z "$test_functions_dir"
+        set -l test_file_dir (dirname (status --current-filename))
+        set test_functions_dir "$test_file_dir/../functions"
+        if test -d "$test_functions_dir"
+            set test_functions_dir (realpath "$test_functions_dir")
+        end
+    end
+    set -l failed_tests 0
+    set -l total_tests 0
+
+    echo "🔍 Testing git-bclean merge detection and messages..."
+
+    if not test -f "$test_functions_dir/git-bclean.fish"
+        echo "❌ git-bclean.fish not found in: $test_functions_dir"
+        return 1
+    end
+    source $test_functions_dir/git-bclean.fish
+
+    set -l remote_dir /tmp/git-fish-bcl-remote-(random).git
+    set -l main_dir /tmp/git-fish-bcl-main-(random)
+    rm -rf "$remote_dir" "$main_dir"
+    git init --bare -b main "$remote_dir" >/dev/null 2>&1
+    git clone "$remote_dir" "$main_dir" >/dev/null 2>&1
+    git -C "$main_dir" config user.name "Test User"
+    git -C "$main_dir" config user.email "test@example.com"
+    git -C "$main_dir" config commit.gpgsign false
+    echo "# Test" >"$main_dir/README.md"
+    git -C "$main_dir" add README.md
+    git -C "$main_dir" commit -m "Initial commit" >/dev/null 2>&1
+    git -C "$main_dir" push -u origin main >/dev/null 2>&1
+
+    # landed: merged into origin/main only; the local main stays behind, so
+    # git branch -d refuses it and bclean falls back to -D
+    git -C "$main_dir" branch landed
+    git -C "$main_dir" switch -q landed
+    git -C "$main_dir" commit --allow-empty -m "Landed work" >/dev/null 2>&1
+    git -C "$main_dir" push origin landed:main >/dev/null 2>&1
+    git -C "$main_dir" switch -q main
+    # wip: never merged anywhere
+    git -C "$main_dir" branch wip
+    git -C "$main_dir" switch -q wip
+    git -C "$main_dir" commit --allow-empty -m "WIP" >/dev/null 2>&1
+    git -C "$main_dir" switch -q main
+
+    pushd "$main_dir" >/dev/null
+    set -l out (git-bclean 2>&1)
+    set -l rc $status
+    popd >/dev/null
+
+    # Test 1: a branch merged into upstream is not called unmerged
+    echo "Test 1: a merged branch that needs -D is reported as merged..."
+    set total_tests (math $total_tests + 1)
+    if test $rc -eq 0; and string match -q '*Removed: landed (merged into origin/main)*' -- $out
+        and not string match -q '*landed (had unmerged changes)*' -- $out
+        echo "✅ landed reported as merged into origin/main"
+    else
+        echo "❌ landed should be reported as merged: rc=$rc"
+        printf '    %s\n' $out
+        set failed_tests (math $failed_tests + 1)
+    end
+
+    # Test 2: without --force an unmerged branch is kept
+    echo "Test 2: an unmerged branch is kept without --force..."
+    set total_tests (math $total_tests + 1)
+    if string match -q '*Checking: wip - (not merged)*' -- $out
+        and git -C "$main_dir" rev-parse --verify -q refs/heads/wip >/dev/null
+        echo "✅ wip judged not merged and kept"
+    else
+        echo "❌ wip should be judged not merged and kept"
+        printf '    %s\n' $out
+        set failed_tests (math $failed_tests + 1)
+    end
+
+    pushd "$main_dir" >/dev/null
+    set out (git-bclean --force 2>&1)
+    popd >/dev/null
+
+    # Test 3: a branch only --force removes still says it had unmerged changes
+    echo "Test 3: an unmerged branch removed by --force is reported as unmerged..."
+    set total_tests (math $total_tests + 1)
+    if string match -q '*Force removed: wip (had unmerged changes)*' -- $out
+        echo "✅ wip reported as force removed with unmerged changes"
+    else
+        echo "❌ wip should be reported as unmerged"
+        printf '    %s\n' $out
+        set failed_tests (math $failed_tests + 1)
+    end
+
+    rm -rf "$remote_dir" "$main_dir"
+
+    echo "📊 git-bclean merge check results: $failed_tests/$total_tests failed"
+    return $failed_tests
+end
+
 function test_git_wrm_head_recheck --description "Test git-wrm stops when HEAD moves during the check"
     set -l test_functions_dir "$FISH_FUNCTIONS_DIR"
     if test -z "$test_functions_dir"
@@ -4464,6 +4560,11 @@ function run_functional_tests --description "Run all functional tests"
     echo ""
 
     test_git_wrm_head_recheck
+    set total_failed (math $total_failed + $status)
+
+    echo ""
+
+    test_git_bclean_merge_check
     set total_failed (math $total_failed + $status)
 
     echo ""
